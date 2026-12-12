@@ -143,18 +143,12 @@
         </select>
       </div>
       <a class="button-link" href="https://meow-elite.club/" data-i18n="portal_link">Portal</a>
-      {% if avatar_url %}
       <div class="user-menu">
-        <img src="{{ avatar_url }}" alt="">
+        {% if avatar_url %}<img src="{{ avatar_url }}" alt="">{% endif %}
         <form method="post" action="/logout">
           <button type="submit" data-i18n="logout_discord">Log out (Discord)</button>
         </form>
       </div>
-      {% else %}
-      <form method="post" action="/admin/logout">
-        <button type="submit" data-i18n="logout">Log out</button>
-      </form>
-      {% endif %}
     </div>
   </div>
 

@@ -716,26 +716,28 @@ implemented from for the full ground-truth investigation):
   `autocomplete="current-password"`, and the email field carries
   `autocomplete="username"`, so password managers (e.g. Bitwarden) recognize
   and offer to save/fill the pair instead of ignoring it as a plain-text
-  field. Same treatment on `/admin/login`'s username/password fields.
+  field.
 - The admin page (`/admin/`, server-rendered FastAPI/Jinja2, not a React
-  route — matches `hotline-listing`'s own precedent) has its own,
-  independent `GET/POST /admin/login` + `POST /admin/logout` and its own
-  session cookie/nginx `auth_request` target (`/admin/auth`) — so a bug in
-  the site's login can't lock the admin out. Superseded the original
-  design of a static nginx `auth_basic`/htpasswd for `/admin/`: a real
-  login form needs the backend to verify the credential and issue a
-  cookie, which nginx's `auth_basic` can't do — so the admin credential
-  moved from an nginx-generated htpasswd file into the backend's own
-  config (Infisical secrets `vless-config-generator-admin-username` /
-  `-admin-password`, split from the original combined `username:password`
-  secret).
-- Sessions: `itsdangerous`-signed cookies (`site_session`/`admin_session`,
-  separate names/paths) carrying only an opaque random id — the signature
+  route — matches `hotline-listing`'s own precedent) is open only to a
+  Discord admin-level grant for this service, checked by the portal's
+  `auth_request` in front of it (`X-Require-Level: admin`) and again by the
+  app (`require_admin` middleware: 403 unless
+  `X-Discord-Access-Level: admin`, a header nginx sets from the portal's
+  answer and so overwrites). Supersedes an earlier shared operator
+  username/password login with its own `admin_session` cookie (itself a
+  replacement of a static nginx `auth_basic`/htpasswd), removed in
+  `fix/89-admin-via-discord-only`: that login was reachable from the
+  internet with no rate limit, lockout or second factor. Consequence: no
+  break-glass password — if the portal or Discord is down, clients are
+  managed through the infra workflows directly.
+- Sessions: `itsdangerous`-signed (HMAC-SHA-256) cookie (`site_session`)
+  carrying only an opaque random id — the signature
   guards against tampering and enforces a hard max-age at the edge, while a
   Postgres `sessions` table (`session_id`, `kind`, `subject`, `expires_at`)
   remains the source of truth for revocation: logout deletes the row
   immediately, regardless of how long the signed cookie would otherwise
-  still verify. TTLs: 30 days (site), 12 hours (admin).
+  still verify. TTL: 30 days. The API refuses to start with a
+  `session_secret_key` shorter than 32 characters.
 - Stack: FastAPI + PostgreSQL + Redis, following the `hotline-listing`
   reference pattern on this VDS exactly (same repo layout, same Ansible
   role shape sourced from `sources/`, same shared Postgres/Redis
@@ -876,14 +878,8 @@ together — both cookie-session based, both enforced via nginx
   (`ClientInfo.tsx`) instead of a raw fetch-error banner, since "not logged
   in" is now an expected, common state rather than a failure — or the live
   rule-set category list (falls back to the bundled snapshot).
-- Admin panel (`/admin/`): log in at `/admin/login` with the operator
-  credential sourced from two Infisical secrets under `/hosts/shared`
-  (`vless-config-generator-admin-username`,
-  `vless-config-generator-admin-password` — split from a single
-  `username:password` secret, same historical pattern as
-  `library.zelgray.work`/`inpx-web-ui` originally used), gets an
-  `admin_session` cookie checked against `/admin/auth` — kept independent
-  so it survives an outage in the site's own login.
+- Admin panel (`/admin/`): reached through Discord only — an admin-level
+  grant for this service in the portal; no password login.
 
 ## Deployment shape
 
@@ -1078,18 +1074,16 @@ together — both cookie-session based, both enforced via nginx
   `subject`, `expires_at`, `created_at`) + Redis cache + Alembic
   migrations. Routes: `GET /api/clients`, `GET /api/ruleset-categories`,
   `GET/POST /login`, `POST /logout`, `GET /auth` (nginx `auth_request`
-  target for the site), `GET/POST /admin/login`, `POST /admin/logout`,
-  `GET /admin/auth` (nginx `auth_request` target for `/admin/`),
-  `GET /admin/` + `GET /admin/clients/status` (JS polling feed, see
+  target for the site),   `GET /admin/` + `GET /admin/clients/status` (JS polling feed, see
   "Admin panel" above) + `POST /admin/clients` + `POST
   /admin/clients/{id}/retry` + `POST /admin/clients/{id}/edit`
   + `POST /admin/clients/{id}/delete` (server-rendered Jinja2,
   `sources/templates/`). Deployed via `community.docker.docker_container`
   on the shared `docker_network`, alongside the existing static-frontend
   sync, in the same Ansible role (`ansible/roles/vless-config-generator/`).
-  Nginx routes `/api/` and `/admin/` through `auth_request` against their
-  respective backend endpoint, redirecting to `/login` or `/admin/login` on
-  401; `/` (the static SPA) goes through a separate Discord SSO gate
+  Nginx routes `/api/` through `auth_request` against the backend's `/auth`
+  (redirecting to `/login` on 401) and `/admin/` through the portal's
+  admin-level gate; `/` (the static SPA) goes through a separate Discord SSO gate
   (`meow-elite-club-portal`, layered on top of this site's own login, added
   later — see `infra`'s `docs/portal-architecture.md`) — see "Access
   control" above and that role's `README.md` for the full variable/tag
