@@ -38,12 +38,12 @@ vless-config-generator/
 │   │       ├── config.py            # Pydantic BaseModel + from_yaml
 │   │       ├── db.py / models_db.py # SQLAlchemy async + `clients`/`sessions` tables
 │   │       ├── cache.py             # Redis wrapper
-│   │       ├── auth.py              # login verification for site + admin
-│   │       ├── sessions.py          # signed session cookies, Postgres-backed
+│   │       ├── auth.py              # client login verification (email + UUID) for the site
+│   │       ├── sessions.py          # signed (HMAC-SHA-256) site session cookie, Postgres-backed
 │   │       ├── github_categories.py # geosite/geoip category fetch, Redis-cached
 │   │       ├── github_dispatch.py   # dispatches + tracks infra's add/update/remove-vless-client.yml runs
 │   │       └── alembic/             # migrations
-│   └── templates/                   # login.html, admin/login.html, admin/dashboard.html, admin/_client_row.html (row macro)
+│   └── templates/                   # login.html, admin/dashboard.html, admin/_client_row.html (row macro)
 ├── install_dependencies.sh
 ├── pyproject.toml
 ├── requirements.txt                 # `-r sources/src/requirements.txt` + Ansible tooling

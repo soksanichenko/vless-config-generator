@@ -15,22 +15,8 @@ location = /internal/auth {
     proxy_set_header Cookie $http_cookie;
 }
 
-location = /internal/admin-auth {
-    internal;
-    resolver 127.0.0.11 valid=10s ipv6=off;
-    set $vless_config_generator_api_host "{{ vless_config_generator_api_container_name }}";
-    proxy_pass http://$vless_config_generator_api_host:{{ vless_config_generator_api_http_port }}/admin/auth;
-    proxy_pass_request_body off;
-    proxy_set_header Content-Length "";
-    proxy_set_header Cookie $http_cookie;
-}
-
 location @site_login {
     return 302 /login;
-}
-
-location @admin_login {
-    return 302 /admin/login;
 }
 
 # Gated the same as `/` (any Discord grant, see the front-door location
@@ -118,55 +104,20 @@ location = /api/self-service/generate {
     proxy_set_header X-Service-Self-Service-Enabled $self_service_enabled;
 }
 
-location /admin/login {
-    resolver 127.0.0.11 valid=10s ipv6=off;
-    set $vless_config_generator_api_host "{{ vless_config_generator_api_container_name }}";
-    proxy_pass http://$vless_config_generator_api_host:{{ vless_config_generator_api_http_port }};
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $client_real_ip;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-}
-
-location /admin/logout {
-    resolver 127.0.0.11 valid=10s ipv6=off;
-    set $vless_config_generator_api_host "{{ vless_config_generator_api_container_name }}";
-    proxy_pass http://$vless_config_generator_api_host:{{ vless_config_generator_api_http_port }};
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $client_real_ip;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-}
-
+# The admin panel has no login of its own: it is open only to a Discord
+# admin-level grant for this service, checked by the portal
+# (`X-Require-Level: admin`). No session at all (401) goes to the Discord
+# login; a session without an admin grant (403) gets the server's own 403
+# page. `X-Discord-Access-Level` is set from the portal's answer, which
+# replaces whatever the client sent, and the app refuses every `/admin`
+# request without it (see `require_admin` in app.py); the other Discord
+# headers are set here too so no client-supplied value reaches the app.
 location /admin/ {
-    auth_request /internal/admin-auth;
-    error_page 401 = @admin_login_or_discord;
-    resolver 127.0.0.11 valid=10s ipv6=off;
-    set $vless_config_generator_api_host "{{ vless_config_generator_api_container_name }}";
-    proxy_pass http://$vless_config_generator_api_host:{{ vless_config_generator_api_http_port }};
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $client_real_ip;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-}
-
-# OR path into /admin/: if vless-gen's own admin_session check above just
-# failed, ALSO try a Discord admin-level grant for this service before
-# giving up — nginx allows only one auth_request per location, so this
-# second check has to live in its own named location, reached via the
-# error_page above rather than stacked onto /admin/ itself. Neither check
-# passing (401 or 403 from /internal/zw-admin-auth — no session at all, or
-# a session that just isn't admin-level here) falls through to vless-gen's
-# own @admin_login, not Discord: someone with the shared admin credential
-# but no Discord grant should still get in exactly as before.
-location @admin_login_or_discord {
     auth_request /internal/zw-admin-auth;
+    auth_request_set $discord_user_id $upstream_http_x_discord_user_id;
     auth_request_set $discord_avatar_url $upstream_http_x_discord_avatar_url;
-    error_page 401 403 = @admin_login;
-    # No URI part on proxy_pass here — nginx forbids one on a named
-    # location's proxy_pass ("proxy_pass cannot have URI part ... inside
-    # named location"). The original request URI (already /admin/...) is
-    # forwarded unchanged, which is equivalent to /admin/'s own proxy_pass.
+    auth_request_set $discord_access_level $upstream_http_x_discord_access_level;
+    error_page 401 = @zw_login;
     resolver 127.0.0.11 valid=10s ipv6=off;
     set $vless_config_generator_api_host "{{ vless_config_generator_api_container_name }}";
     proxy_pass http://$vless_config_generator_api_host:{{ vless_config_generator_api_http_port }};
@@ -174,7 +125,9 @@ location @admin_login_or_discord {
     proxy_set_header X-Real-IP $client_real_ip;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Discord-User-Id $discord_user_id;
     proxy_set_header X-Discord-Avatar-Url $discord_avatar_url;
+    proxy_set_header X-Discord-Access-Level $discord_access_level;
 }
 
 location = /internal/zw-admin-auth {
@@ -191,13 +144,14 @@ location = /internal/zw-admin-auth {
 
 # Discord SSO gate (meow-elite-club-portal) on top of the site's own login —
 # see docs/portal-architecture.md in infra for the full cross-domain bridge
-# flow. Only the front-door location below is gated: nginx allows exactly
-# one auth_request per location, so it can't be stacked onto /api/ or
-# /admin/ without replacing their own existing auth_request. In the normal
-# browser flow this is equivalent to gating the whole site (the SPA is
-# always loaded from `/` first, and only then calls /api/ or /admin/) — the
-# one gap is a client that already holds a stolen/replayed vless-gen session
-# cookie hitting /api/ or /admin/ directly, bypassing Discord entirely.
+# flow. `/admin/` is gated by the portal itself (see there); of the rest only
+# the front-door location below is: nginx allows exactly one auth_request
+# per location, so it can't be stacked onto /api/ without replacing its own
+# existing auth_request. In the normal browser flow this is equivalent to
+# gating the whole site (the SPA is always loaded from `/` first, and only
+# then calls /api/) — the one gap is a client that already holds a
+# stolen/replayed vless-gen site session cookie hitting /api/ directly,
+# bypassing Discord entirely.
 location / {
     auth_request /internal/zw-auth;
     error_page 401 = @zw_login;

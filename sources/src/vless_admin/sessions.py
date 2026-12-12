@@ -7,6 +7,7 @@ immediately on logout, regardless of how long the signed cookie itself would
 otherwise still verify).
 """
 
+import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
 
@@ -16,9 +17,10 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from .db import session_create, session_delete, session_get
 
 SITE_COOKIE_NAME = "site_session"
-ADMIN_COOKIE_NAME = "admin_session"
 SITE_SESSION_TTL = timedelta(days=30)
-ADMIN_SESSION_TTL = timedelta(hours=12)
+# `sessions.kind` column value; the admin panel has no session of its own
+# since it is gated by the portal (see `require_admin` in app.py).
+SESSION_KIND = "site"
 
 _serializer: URLSafeTimedSerializer | None = None
 
@@ -26,51 +28,50 @@ _serializer: URLSafeTimedSerializer | None = None
 def init_sessions(secret_key: str) -> None:
     """Initialise the cookie signer. Must be called once at startup."""
     global _serializer
-    _serializer = URLSafeTimedSerializer(secret_key, salt="vless-admin-session")
+    # itsdangerous signs with HMAC-SHA-1 unless told otherwise.
+    _serializer = URLSafeTimedSerializer(
+        secret_key,
+        salt="vless-admin-session",
+        signer_kwargs={"digest_method": hashlib.sha256},
+    )
 
 
 async def create_session(
-    response: Response, *, kind: str, subject: str, cookie_secure: bool
+    response: Response, *, subject: str, cookie_secure: bool
 ) -> None:
     """Create a session row and set its signed cookie on `response`."""
-    cookie_name, ttl = (
-        (SITE_COOKIE_NAME, SITE_SESSION_TTL)
-        if kind == "site"
-        else (ADMIN_COOKIE_NAME, ADMIN_SESSION_TTL)
-    )
     session_id = secrets.token_urlsafe(32)
-    expires_at = datetime.now(UTC) + ttl
-    await session_create(session_id, kind, subject, expires_at)
+    expires_at = datetime.now(UTC) + SITE_SESSION_TTL
+    await session_create(session_id, SESSION_KIND, subject, expires_at)
     signed = _serializer.dumps(session_id)
     response.set_cookie(
-        cookie_name,
+        SITE_COOKIE_NAME,
         signed,
-        max_age=int(ttl.total_seconds()),
+        max_age=int(SITE_SESSION_TTL.total_seconds()),
         httponly=True,
         secure=cookie_secure,
         samesite="lax",
-        path="/admin" if kind == "admin" else "/",
+        path="/",
     )
 
 
-async def resolve_session(cookie_value: str | None, *, kind: str) -> str | None:
-    """Return the session's subject (email or admin username), or None if invalid/expired."""
+async def resolve_session(cookie_value: str | None) -> str | None:
+    """Return the session's subject (the account email), or None if invalid/expired."""
     if not cookie_value:
         return None
-    ttl = SITE_SESSION_TTL if kind == "site" else ADMIN_SESSION_TTL
     try:
-        session_id = _serializer.loads(cookie_value, max_age=int(ttl.total_seconds()))
+        session_id = _serializer.loads(
+            cookie_value, max_age=int(SITE_SESSION_TTL.total_seconds())
+        )
     except (BadSignature, SignatureExpired):
         return None
-    session = await session_get(session_id, kind)
+    session = await session_get(session_id, SESSION_KIND)
     if session is None:
         return None
     return session.subject
 
 
-async def destroy_session(
-    response: Response, cookie_value: str | None, *, kind: str
-) -> None:
+async def destroy_session(response: Response, cookie_value: str | None) -> None:
     """Delete the session row (if any) and clear its cookie on `response`."""
     if cookie_value:
         try:
@@ -79,5 +80,4 @@ async def destroy_session(
             session_id = None
         if session_id:
             await session_delete(session_id)
-    cookie_name = ADMIN_COOKIE_NAME if kind == "admin" else SITE_COOKIE_NAME
-    response.delete_cookie(cookie_name, path="/admin" if kind == "admin" else "/")
+    response.delete_cookie(SITE_COOKIE_NAME, path="/")

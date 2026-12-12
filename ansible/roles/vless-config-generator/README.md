@@ -24,15 +24,16 @@ Browser-based sing-box routing-rule editor for VLESS clients on zelgray.work
      `/auth`, the nginx `auth_request` target that gates `/api/` (client
      autofill, live rule-set category list) against the resulting session
      cookie
-   - serves `/admin/login` + `/admin/logout` and `/admin/auth` (its own,
-     independent nginx `auth_request` target), plus `/admin/`, a small
-     server-rendered page to add, edit, or delete clients — each action
-     dispatches a `workflow_dispatch` (add-, update-, or remove-client
-     workflow) in the `infra` repo, which is the only thing that actually
-     writes to Infisical and redeploys xray (see `DESIGN.md`)
+   - serves `/admin/`, a small server-rendered page to add, edit, or delete
+     clients — each action dispatches a `workflow_dispatch` (add-, update-,
+     or remove-client workflow) in the `infra` repo, which is the only thing
+     that actually writes to Infisical and redeploys xray (see `DESIGN.md`).
+     It has no login of its own: it is open only to a Discord admin-level
+     grant (see below), and the app itself answers 403 to any `/admin`
+     request that does not carry `X-Discord-Access-Level: admin`
 4. Templates the API's `config.yaml` (DB/Redis URLs, shared Reality
-   parameters, GitHub dispatch token, session-signing secret, admin
-   username/password) from Infisical secrets
+   parameters, GitHub dispatch token, session-signing secret) from
+   Infisical secrets
 5. Deploys the nginx location config to
    `{{ nginx_domain_custom_locations_path }}/vless-config-generator.conf`
    (backends resolved per request via `resolver` + `set`, not a static
@@ -40,10 +41,10 @@ Browser-based sing-box routing-rule editor for VLESS clients on zelgray.work
    nginx restart; a leftover
    `{{ nginx_custom_upstream_path }}/vless-config-generator-api.conf` from
    older deploys is removed) —
-   `/api/` and `/admin/` each go through `auth_request` against their own
-   backend endpoint (`/auth` or `/admin/auth`), redirecting to `/login` or
-   `/admin/login` on a 401; `/` (the static SPA) goes through the Discord
-   SSO gate (`meow-elite-club-portal`), see below
+   `/api/` goes through `auth_request` against the backend's `/auth`,
+   redirecting to `/login` on a 401; `/admin/` goes through the Discord SSO
+   gate with an admin-level requirement and `/` (the static SPA) through
+   the same gate without one (`meow-elite-club-portal`), see below
 6. Purges the Cloudflare cache (when `cf_purge_cache: true`)
 
 The static frontend is served directly by nginx (`alias`, no proxy), the
@@ -57,41 +58,32 @@ Docker network and shared Postgres/Redis containers `hotline-listing` uses.
 carries `auth_request /internal/zw-auth` against `meow-elite-club-portal`
 (see `docs/portal-architecture.md` in `infra`) — `X-Service-Slug: vless-gen`
 must match a `GatedService` row created via the portal's `/admin/services`.
-Only `/` is gated this way; nginx allows exactly one `auth_request` per
-location, so it can't be stacked onto `/api/`/`/admin/` without replacing
-their own existing `auth_request`. In the normal browser flow this is
-equivalent to gating the whole site (the SPA always loads from `/` first,
-then calls `/api/`/`/admin/`) — the one gap is a client that already holds
-a stolen/replayed vless-gen session cookie hitting `/api/`/`/admin/`
-directly, bypassing Discord entirely. Verified against a real `nginx:1.26`
+`/` and `/admin/` are gated this way (the latter with an admin-level
+requirement, see below); nginx allows exactly one `auth_request` per
+location, so it can't be stacked onto `/api/` without replacing its own
+existing `auth_request`. In the normal browser flow this is equivalent to
+gating the whole site (the SPA always loads from `/` first, then calls
+`/api/`) — the one gap is a client that already holds a stolen/replayed
+vless-gen site session cookie hitting `/api/` directly, bypassing Discord
+entirely. Verified against a real `nginx:1.26`
 image that the two auth mechanisms don't interfere with each other.
 
-**A Discord admin-level grant also unlocks `/admin/` itself**, as an
-alternative to vless-gen's own admin login, not a replacement for it.
-`/admin/`'s existing `auth_request /internal/admin-auth` is untouched and
-still checked first; only its `error_page 401` target changed, from
-`@admin_login` directly to a new named location, `@admin_login_or_discord`,
-which tries a second check — `/internal/zw-admin-auth` (the portal's
-`/auth`, with `X-Service-Slug: vless-gen` **and** `X-Require-Level: admin`,
-so a Discord member-level grant for this service doesn't qualify) — before
-falling through to `@admin_login` (vless-gen's own login page, not
-Discord) on a 401 or 403. This is pure OR logic: either credential alone is
-enough, and nothing changes for someone with only the shared admin
-credential and no Discord grant. Two nginx quirks this relies on, both
-confirmed against a real `nginx:1.26` image:
-- `proxy_pass` inside a **named** location (`@admin_login_or_discord`)
-  cannot carry a URI part — unlike `/admin/`'s own `proxy_pass .../admin/`,
-  it forwards the original request URI (already `/admin/...`) unchanged,
-  which has the same effect.
-- nginx's `recursive_error_pages` is `off` by default, which silently
-  swallows a location's own `error_page` when that location was itself
-  entered via *another* location's `error_page` — exactly the case here
-  (`/admin/`'s error_page leads into `@admin_login_or_discord`, which has
-  its own error_page). Without it, a failed Discord check returned a raw
-  401/403 instead of falling through to `@admin_login`. Fixed by turning it
-  on globally in infra's shared `nginx` role (`nginx.conf.j2`, `http{}`
-  scope) rather than per-domain, since it's needed at the location where
-  the chain terminates, not where it starts.
+**`/admin/` is open only to a Discord admin-level grant.** The shared
+operator username/password login (`/admin/login`, its `admin_session`
+cookie and the `/admin/auth` target) is gone, so the admin panel cannot be
+brute-forced and has no second credential to guard. `/admin/` runs
+`auth_request /internal/zw-admin-auth` (the portal's `/auth`, with
+`X-Service-Slug: vless-gen` **and** `X-Require-Level: admin`, so a member-level
+grant doesn't qualify): no session at all (401) goes to the Discord login
+(`@zw_login`), a session without an admin grant (403) gets the server's own
+403 page. The location sets `X-Discord-User-Id`, `-Avatar-Url` and
+`-Access-Level` from the portal's answer, replacing whatever the client
+sent, and the backend refuses every `/admin` request whose
+`X-Discord-Access-Level` is not `admin` (`require_admin` in `app.py`).
+There is no break-glass password: if the portal or Discord is down, clients
+are managed through the add-, update- and remove-client workflows in `infra`
+directly. The `vless-config-generator-admin-username` and `-admin-password`
+Infisical secrets are no longer read and can be deleted.
 
 **A Discord login can also silently sign into the site's own login**,
 skipping the email+`client_uuid` form on repeat visits — full federation,
@@ -134,8 +126,7 @@ without ever having been handed the real secret.
 
 **A top-right "logged in as" menu** on the SPA shows the Discord avatar
 and a Log out button, plus an Admin panel link when the visitor actually
-has rights to `/admin/` (mirrors the OR-chain above exactly: a Discord
-admin-level grant *or* a currently valid operator `admin_session` — the
+has rights to `/admin/` (a Discord admin-level grant, the only way in — the
 link only ever appears when it would actually work). Fed by a new
 `GET /api/whoami`, gated the same way as `/login` (its own
 `auth_request /internal/zw-auth`, not `/api/`'s site-only check — an
@@ -154,15 +145,9 @@ out" doesn't leave you logged out. Verified against a real Postgres
 image (`/api/whoami` forwards the right headers for admin/member/no
 session).
 
-**The admin dashboard (`admin/dashboard.html`) shows the same avatar +
-Discord-logout pair**, alongside (not replacing) the existing operator
-`/admin/logout` button — but only when reached via the Discord
-admin-level path (`@admin_login_or_discord`, which now also captures
-and forwards `X-Discord-Avatar-Url`). Reached via the operator's own
-`admin_session` instead, nginx never touches `/internal/zw-admin-auth`
-at all for that request — there's no Discord identity to show, so the
-menu is omitted entirely rather than showing a placeholder for someone
-who may not even have a Discord session in this browser. The dashboard
+**The admin dashboard (`admin/dashboard.html`) shows the avatar and the
+Discord logout button** (`POST /logout`; the avatar is left out when the
+portal sent none). The dashboard
 card's `max-width` was also widened (960px → 1400px) so the client
 table's columns, including "Discord ID", fit without needing the
 horizontal scroll added earlier. Verified against a real Postgres
@@ -238,11 +223,9 @@ ansible-playbook -i inventories/zelgray.work playbooks/deploy.yml
   prerequisite documented in `DESIGN.md`, not part of this role.
 - The `clients.json` static file and its Jinja2 template are gone — the
   frontend now fetches `/api/clients` from the live API instead.
-- `/admin/` is no longer gated by an nginx-generated htpasswd file — the
-  admin credential (Infisical secrets `vless-config-generator-admin-username`
-  and `vless-config-generator-admin-password`) is templated straight into
-  the API's `config.yaml` and verified by the backend itself, which issues
-  a session cookie via `/admin/login`.
-- Requires a new Infisical secret, `vless-config-generator-session-secret`
-  (a random string, e.g. `openssl rand -hex 32`), for signing session
+- `/admin/` has no password login any more: it is gated by the portal's
+  admin-level grant (see above), and the backend double-checks the header.
+- Requires the Infisical secret `vless-config-generator-session-secret`
+  (a random string of at least 32 characters, e.g. `openssl rand -hex 32`;
+  the API refuses to start with a shorter one) for signing session
   cookies — not part of this role's own defaults since it's a secret value.

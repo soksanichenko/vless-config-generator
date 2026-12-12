@@ -3,11 +3,16 @@
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, model_validator
+
+MIN_SECRET_LENGTH = 32
 
 
 class AppConfig(BaseModel):
     """Top-level config model."""
+
+    # A startup error must not echo the (partly valid) secrets into the logs.
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     redis_url: str = "redis://localhost:6379"
     database_url: str = "postgresql://postgres:postgres@localhost:5432/vless_admin"
@@ -28,11 +33,18 @@ class AppConfig(BaseModel):
     github_remove_workflow_file: str = "remove-vless-client.yml"
     github_update_workflow_file: str = "update-vless-client.yml"
 
-    # Session cookies (site login + admin login) — see sessions.py.
+    # Site session cookie — see sessions.py.
     session_secret_key: str = ""
-    admin_username: str = ""
-    admin_password: str = ""
     cookie_secure: bool = True
+
+    @model_validator(mode="after")
+    def _reject_weak_session_secret(self) -> "AppConfig":
+        """Refuse an empty or short session secret."""
+        if len(self.session_secret_key) < MIN_SECRET_LENGTH:
+            raise ValueError(
+                f"session_secret_key must be at least {MIN_SECRET_LENGTH} characters"
+            )
+        return self
 
     @property
     def sync_database_url(self) -> str:

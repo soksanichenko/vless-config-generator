@@ -16,10 +16,8 @@ from markupsafe import escape
 
 from .auth import (
     discord_has_credentials,
-    get_admin_from_session,
     get_clients_for_discord,
     get_clients_from_session,
-    verify_admin_login,
     verify_client_login,
 )
 from .cache import Cache
@@ -55,7 +53,6 @@ from .github_dispatch import (
     get_run_status,
 )
 from .sessions import (
-    ADMIN_COOKIE_NAME,
     SITE_COOKIE_NAME,
     create_session,
     destroy_session,
@@ -149,6 +146,25 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+@app.middleware("http")
+async def require_admin(request: Request, call_next):
+    """Refuse every `/admin` request that lacks an admin-level portal grant.
+
+    nginx's `/admin/` location runs an `auth_request` against the portal with
+    `X-Require-Level: admin` and sets `X-Discord-Access-Level` from its
+    answer, overwriting whatever the client sent, so the header reaches this
+    app only as `admin` when the portal said so. The check here keeps the
+    admin routes closed even if the nginx side is ever misconfigured, as long
+    as it does not forward the header from the client.
+    """
+    if (
+        request.url.path.startswith("/admin")
+        and request.headers.get("X-Discord-Access-Level") != "admin"
+    ):
+        return Response(status_code=403)
+    return await call_next(request)
 
 
 async def _dispatch_add_and_mark(client) -> None:
@@ -296,7 +312,6 @@ async def login_form(request: Request) -> Response:
         response = RedirectResponse("/", status_code=303)
         await create_session(
             response,
-            kind="site",
             subject=clients[0].email,
             cookie_secure=config.cookie_secure,
         )
@@ -326,7 +341,7 @@ async def login_submit(
         await discord_link_upsert(discord_user_id, client.email)
     response = RedirectResponse("/", status_code=303)
     await create_session(
-        response, kind="site", subject=client.email, cookie_secure=config.cookie_secure
+        response, subject=client.email, cookie_secure=config.cookie_secure
     )
     return response
 
@@ -347,7 +362,7 @@ async def logout(request: Request) -> Response:
     means here.
     """
     response = RedirectResponse("/login", status_code=303)
-    await destroy_session(response, request.cookies.get(SITE_COOKIE_NAME), kind="site")
+    await destroy_session(response, request.cookies.get(SITE_COOKIE_NAME))
     response.delete_cookie("zw_session", domain="zelgray.work", path="/")
     return response
 
@@ -386,10 +401,9 @@ async def api_whoami(request: Request) -> JSONResponse:
     `X-Discord-Avatar-Url`/`X-Discord-Access-Level` are forwarded by
     nginx's own `auth_request` against the portal (see this role's
     `location.conf.j2`; reusing the same gate `/` already sits behind, not
-    a new check). `is_admin` reflects both paths that already unlock
-    `/admin/` — a Discord admin-level grant for this service, or a
-    currently valid operator `admin_session` — so the menu's admin link
-    only ever appears when it would actually work.
+    a new check). `is_admin` reflects the Discord admin-level grant for this
+    service, the only way into `/admin/`, so the menu's admin link only ever
+    appears when it would actually work.
 
     `canGenerateCredentials` additionally requires the portal's per-service
     self-service toggle (`X-Service-Self-Service-Enabled`, see
@@ -403,9 +417,6 @@ async def api_whoami(request: Request) -> JSONResponse:
     visit, expired or cleared cookie) gets one here, so `/api/clients` works
     right after — the SPA has no "Log in" button, the Discord SSO is the login.
     """
-    admin_username = await get_admin_from_session(
-        request.cookies.get(ADMIN_COOKIE_NAME)
-    )
     discord_user_id = request.headers.get("X-Discord-User-Id")
     self_service_enabled = (
         request.headers.get("X-Service-Self-Service-Enabled") == "true"
@@ -417,8 +428,7 @@ async def api_whoami(request: Request) -> JSONResponse:
         {
             "discordUserId": discord_user_id,
             "avatarUrl": request.headers.get("X-Discord-Avatar-Url"),
-            "isAdmin": admin_username is not None
-            or request.headers.get("X-Discord-Access-Level") == "admin",
+            "isAdmin": request.headers.get("X-Discord-Access-Level") == "admin",
             "canGenerateCredentials": bool(discord_user_id)
             and self_service_enabled
             and not already_linked,
@@ -429,7 +439,6 @@ async def api_whoami(request: Request) -> JSONResponse:
         if linked:
             await create_session(
                 response,
-                kind="site",
                 subject=linked[0].email,
                 cookie_secure=config.cookie_secure,
             )
@@ -481,7 +490,7 @@ async def api_self_service_generate(request: Request) -> Response:
         {"email": client.email, "clientUuid": str(client.client_uuid)}
     )
     await create_session(
-        response, kind="site", subject=client.email, cookie_secure=config.cookie_secure
+        response, subject=client.email, cookie_secure=config.cookie_secure
     )
     return response
 
@@ -596,43 +605,7 @@ async def auth(request: Request) -> Response:
     return Response(status_code=200 if clients else 401)
 
 
-@app.get("/admin/auth")
-async def admin_auth(request: Request) -> Response:
-    """nginx `auth_request` target for `/admin/`: 200/401 on the admin session cookie."""
-    username = await get_admin_from_session(request.cookies.get(ADMIN_COOKIE_NAME))
-    return Response(status_code=200 if username is not None else 401)
-
-
 # ── Routes: admin ──────────────────────────────────────────────────────────────
-
-
-@app.get("/admin/login", response_class=HTMLResponse)
-async def admin_login_form(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse(request, "admin/login.html", {"error": False})
-
-
-@app.post("/admin/login")
-async def admin_login_submit(
-    request: Request, username: str = Form(...), password: str = Form(...)
-) -> Response:
-    if not verify_admin_login(username, password, config):
-        return templates.TemplateResponse(
-            request, "admin/login.html", {"error": True}, status_code=401
-        )
-    response = RedirectResponse("/admin/", status_code=303)
-    await create_session(
-        response, kind="admin", subject=username, cookie_secure=config.cookie_secure
-    )
-    return response
-
-
-@app.post("/admin/logout")
-async def admin_logout(request: Request) -> Response:
-    response = RedirectResponse("/admin/login", status_code=303)
-    await destroy_session(
-        response, request.cookies.get(ADMIN_COOKIE_NAME), kind="admin"
-    )
-    return response
 
 
 @app.get("/admin/", response_class=HTMLResponse)

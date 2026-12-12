@@ -1,14 +1,14 @@
-"""Login verification for the site (client email+UUID) and admin logins.
+"""Login verification for the site (client email+UUID).
 
-Serves the nginx `auth_request` targets for the main site and `/admin/` —
-each checks its own signed session cookie (see sessions.py) rather than a
-Basic Auth header.
+Serves the nginx `auth_request` target for the main site, which checks the
+signed session cookie (see sessions.py) rather than a Basic Auth header. The
+admin panel has no login here: it is gated by the portal (see `require_admin`
+in app.py).
 """
 
 import hmac
 import logging
 
-from .config import AppConfig
 from .db import client_list_by_email, discord_link_get_email
 from .models_db import Client
 from .sessions import resolve_session
@@ -37,7 +37,10 @@ async def verify_client_login(email: str, client_uuid: str) -> Client | None:
     for candidate in await client_list_by_email(email):
         if candidate.status not in _LOGIN_ALLOWED_STATUSES:
             continue
-        if hmac.compare_digest(str(candidate.client_uuid), client_uuid):
+        # Bytes: compare_digest raises TypeError for a non-ASCII `str`.
+        if hmac.compare_digest(
+            str(candidate.client_uuid).encode(), client_uuid.encode()
+        ):
             return candidate
     return None
 
@@ -50,7 +53,7 @@ async def get_clients_from_session(cookie_value: str | None) -> list[Client]:
     into all of them (see `models_db.Client`), which is what lets the
     frontend offer a picker between them.
     """
-    email = await resolve_session(cookie_value, kind="site")
+    email = await resolve_session(cookie_value)
     if email is None:
         return []
     return [
@@ -95,17 +98,3 @@ async def discord_has_credentials(discord_user_id: str) -> bool:
         candidate.status not in _REMOVAL_STATUSES
         for candidate in await client_list_by_email(email)
     )
-
-
-def verify_admin_login(username: str, password: str, config: AppConfig) -> bool:
-    """Return True if `username`/`password` match the configured admin credential."""
-    if not username or not password:
-        return False
-    return hmac.compare_digest(username, config.admin_username) and hmac.compare_digest(
-        password, config.admin_password
-    )
-
-
-async def get_admin_from_session(cookie_value: str | None) -> str | None:
-    """Return the admin username for a valid `admin_session` cookie, or None."""
-    return await resolve_session(cookie_value, kind="admin")

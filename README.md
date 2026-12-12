@@ -39,14 +39,12 @@ below.
   client blocks its site login immediately, before the removal workflow
   even finishes running — editing never does, since it isn't a security
   revocation. The dashboard auto-refreshes every 5s while an
-  add/edit/remove is in flight. Gated by its own login (`/admin/login`),
-  independent of the site login below — a bug in one can't lock you out of
-  the other. Has its own EN/UA/RU switcher (separate from the generator
+  add/edit/remove is in flight. Open only to a Discord admin-level grant for this
+  service (checked by the portal in front of `/admin/`, and again by the
+  app) — there is no password login. Has its own EN/UA/RU switcher (separate from the generator
   SPA's — this page is server-rendered Jinja2, not React), reapplied after
   every 5s status poll refreshes a row so newly-injected server HTML lands
-  translated too; the "Log out" button is either the Discord-session one
-  or `/admin/login`'s own, never both — which one shows depends on which
-  auth path got you into `/admin/` (see below), never both at once. Both
+  translated too; the "Log out" button is the Discord-session one. Both
   the SPA and this page also link back to the Discord portal
   (`https://meow-elite.club/`) next to their language switcher
 - **Site login via Discord SSO** — the SPA has no "Log in" button: a
