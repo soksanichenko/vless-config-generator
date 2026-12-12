@@ -8,6 +8,9 @@ vless_config_generator_domain: "vless-gen.zelgray.work"
 vless_config_generator_api_container_name: "vless-config-generator-api"
 vless_config_generator_api_image: "vless-config-generator-api:local"
 vless_config_generator_api_http_port: 8999
+# Fixed non-root user of the API image (`USER` in sources/Dockerfile); owns
+# config.yaml, which is bind-mounted 0600.
+vless_config_generator_api_container_uid: 65532
 vless_config_generator_api_data_dir: "{{ docker_volumes_directory }}/vless-config-generator-api"
 
 vless_config_generator_api_database_url: "postgresql://postgres:{{ postgres_password }}@{{ postgresql_container_name }}:5432/vless_admin"

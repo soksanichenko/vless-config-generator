@@ -39,3 +39,24 @@ def test_the_password_login_is_gone(method: str, path: str) -> None:
 
 def test_admin_auth_endpoint_is_gone() -> None:
     assert client.get("/admin/auth", headers=ADMIN).status_code == 404
+
+
+def test_cross_origin_post_is_refused() -> None:
+    headers = {**ADMIN, "Origin": "https://evil.example", "Host": "site.example"}
+    assert client.post("/admin/clients", headers=headers).status_code == 403
+
+
+def test_same_origin_post_passes_the_gate() -> None:
+    headers = {**ADMIN, "Origin": "https://site.example", "Host": "site.example"}
+    # Past the gate it fails on the missing form body (422), not with 403.
+    assert client.post("/admin/clients", headers=headers).status_code == 422
+
+
+def test_empty_flow_is_accepted_by_the_form() -> None:
+    """The "empty (no flow)" option posts `flow=`, which must not be a 422."""
+    headers = {**ADMIN, "Origin": "https://site.example", "Host": "site.example"}
+    response = client.post(
+        "/admin/clients", headers=headers, data={"email": "bad email", "flow": ""}
+    )
+    # Reaches the validation (400 for the bad email), not the form parsing (422).
+    assert response.status_code == 400

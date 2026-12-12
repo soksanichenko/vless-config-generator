@@ -33,3 +33,7 @@ def test_session_cookie_is_signed_with_sha256() -> None:
     sessions.init_sessions("s" * 48)
     signer = sessions._serializer.make_signer(sessions._serializer.salt)
     assert signer.digest_method is hashlib.sha256
+
+
+def test_site_session_lasts_seven_days() -> None:
+    assert sessions.SITE_SESSION_TTL.days == 7

@@ -175,6 +175,7 @@ hand-typed into `/admin/services`.
 | `vless_config_generator_api_data_dir` | `{{ docker_volumes_directory }}/vless-config-generator-api` | Rsync target + build context on the target host |
 | `vless_config_generator_api_database_url` | built from shared `postgresql_container_name`/`postgres_password` | Postgres URL for the `clients` table |
 | `vless_config_generator_api_redis_url` | built from shared `redis_container_name` | Redis URL for the rule-set category cache |
+| `vless_config_generator_api_container_uid` | `65532` | Non-root user of the API image; owns the `0600` `config.yaml` (`USER` in `sources/Dockerfile`) |
 | `vless_config_generator_api_cache_ttl` | `86400` | Rule-set category cache TTL (seconds) |
 | `vless_config_generator_vless_server` | `vless.zelgray.work` | Connect address written into every client's API response (zelgray.work is proxied through Cloudflare, so this CNAME is used instead) |
 | `vless_config_generator_vless_server_name` | `zelgray.work` | Reality SNI camouflage target written into every client's API response |
