@@ -85,6 +85,8 @@
   ansible.builtin.template:
     src: config.yaml.j2
     dest: "{{ vless_config_generator_api_data_dir }}/config.yaml"
+    owner: "{{ vless_config_generator_api_container_uid }}"
+    group: "{{ vless_config_generator_api_container_uid }}"
     mode: '0600'
   become: yes
   no_log: true

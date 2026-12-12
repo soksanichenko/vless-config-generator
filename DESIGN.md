@@ -736,7 +736,13 @@ implemented from for the full ground-truth investigation):
   Postgres `sessions` table (`session_id`, `kind`, `subject`, `expires_at`)
   remains the source of truth for revocation: logout deletes the row
   immediately, regardless of how long the signed cookie would otherwise
-  still verify. TTL: 30 days. The API refuses to start with a
+  still verify. TTL: 7 days; logout deletes every session of the account
+  (a stolen cookie must not outlive it) and each new login purges expired
+  rows. The admin form's `email`/`flow` are validated like infra's playbook
+  does (`validation.py`: 400 here instead of a failed workflow run), and a
+  cross-origin POST to `/admin` is refused by an `Origin` check. The
+  container runs as the non-root uid 65532, which owns the `0600`
+  `config.yaml`. The API refuses to start with a
   `session_secret_key` shorter than 32 characters.
 - Stack: FastAPI + PostgreSQL + Redis, following the `hotline-listing`
   reference pattern on this VDS exactly (same repo layout, same Ansible

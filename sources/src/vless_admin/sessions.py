@@ -14,10 +14,15 @@ from datetime import UTC, datetime, timedelta
 from fastapi import Response
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
-from .db import session_create, session_delete, session_get
+from .db import (
+    session_create,
+    session_delete,
+    session_delete_for_subject,
+    session_get,
+)
 
 SITE_COOKIE_NAME = "site_session"
-SITE_SESSION_TTL = timedelta(days=30)
+SITE_SESSION_TTL = timedelta(days=7)
 # `sessions.kind` column value; the admin panel has no session of its own
 # since it is gated by the portal (see `require_admin` in app.py).
 SESSION_KIND = "site"
@@ -79,5 +84,9 @@ async def destroy_session(response: Response, cookie_value: str | None) -> None:
         except (BadSignature, SignatureExpired):
             session_id = None
         if session_id:
+            # Log out everywhere: a stolen cookie must not outlive the logout.
+            session = await session_get(session_id, SESSION_KIND)
+            if session is not None:
+                await session_delete_for_subject(session.subject)
             await session_delete(session_id)
     response.delete_cookie(SITE_COOKIE_NAME, path="/")

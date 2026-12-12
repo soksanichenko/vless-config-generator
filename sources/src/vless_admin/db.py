@@ -321,8 +321,11 @@ async def saved_config_delete(config_id: UUID) -> None:
 async def session_create(
     session_id: str, kind: str, subject: str, expires_at: datetime
 ) -> None:
-    """Store a new login session (site or admin)."""
+    """Store a new login session, dropping expired rows in the same transaction."""
     async with get_session() as session:
+        await session.execute(
+            delete(Session).where(Session.expires_at <= datetime.now(UTC))
+        )
         await session.execute(
             insert(Session).values(
                 session_id=session_id, kind=kind, subject=subject, expires_at=expires_at
@@ -342,6 +345,13 @@ async def session_get(session_id: str, kind: str) -> Session | None:
             )
         )
         return result.scalar_one_or_none()
+
+
+async def session_delete_for_subject(subject: str) -> None:
+    """Delete every session of one account (logout everywhere)."""
+    async with get_session() as session:
+        await session.execute(delete(Session).where(Session.subject == subject))
+        await session.commit()
 
 
 async def session_delete(session_id: str) -> None:

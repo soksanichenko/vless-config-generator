@@ -6,6 +6,7 @@ import os
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -58,6 +59,7 @@ from .sessions import (
     destroy_session,
     init_sessions,
 )
+from .validation import validate_client_input
 
 logger = logging.getLogger(__name__)
 
@@ -159,11 +161,18 @@ async def require_admin(request: Request, call_next):
     admin routes closed even if the nginx side is ever misconfigured, as long
     as it does not forward the header from the client.
     """
-    if (
-        request.url.path.startswith("/admin")
-        and request.headers.get("X-Discord-Access-Level") != "admin"
-    ):
-        return Response(status_code=403)
+    if request.url.path.startswith("/admin"):
+        if request.headers.get("X-Discord-Access-Level") != "admin":
+            return Response(status_code=403)
+        # CSRF: a browser always sends Origin on a form POST; a different
+        # origin than the page's own host means a cross-site request.
+        origin = request.headers.get("Origin")
+        if (
+            request.method not in ("GET", "HEAD", "OPTIONS")
+            and origin is not None
+            and urlsplit(origin).netloc != request.headers.get("Host")
+        ):
+            return Response(status_code=403)
     return await call_next(request)
 
 
@@ -658,9 +667,10 @@ async def admin_clients_status() -> JSONResponse:
 
 @app.post("/admin/clients")
 async def admin_add_client(
-    email: str = Form(...), flow: str = Form(...)
+    email: str = Form(...), flow: str = Form("")
 ) -> RedirectResponse:
     """Create a new client and dispatch the infra workflow that provisions it on xray."""
+    validate_client_input(email, flow)
     client = await client_create(email, flow)
     await _dispatch_add_and_mark(client)
     return RedirectResponse("/admin/", status_code=303)
@@ -691,7 +701,7 @@ async def admin_retry_dispatch(client_id: UUID) -> RedirectResponse:
 
 @app.post("/admin/clients/{client_id}/edit")
 async def admin_edit_client(
-    client_id: UUID, email: str = Form(...), flow: str = Form(...)
+    client_id: UUID, email: str = Form(...), flow: str = Form("")
 ) -> RedirectResponse:
     """Update a client's email/flow and dispatch the infra workflow that applies it.
 
@@ -704,6 +714,7 @@ async def admin_edit_client(
     isn't required to be unique (see `models_db.Client`), so no collision
     check against other rows is needed here.
     """
+    validate_client_input(email, flow)
     client = await client_get(client_id)
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
