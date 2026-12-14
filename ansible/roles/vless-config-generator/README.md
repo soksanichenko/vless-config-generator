@@ -173,7 +173,7 @@ hand-typed into `/admin/services`.
 | `vless_config_generator_api_image` | `vless-config-generator-api:local` | API image tag |
 | `vless_config_generator_api_http_port` | `8999` | Port the API listens on inside its container |
 | `vless_config_generator_api_data_dir` | `{{ docker_volumes_directory }}/vless-config-generator-api` | Rsync target + build context on the target host |
-| `vless_config_generator_api_database_url` | built from shared `postgresql_container_name`/`postgres_password` | Postgres URL for the `clients` table |
+| `vless_config_generator_api_database_url` | built from `postgresql_container_name` and `vless_config_generator_db_password` | Postgres URL for the `clients` table |
 | `vless_config_generator_api_redis_url` | built from shared `redis_container_name` | Redis URL for the rule-set category cache |
 | `vless_config_generator_api_container_uid` | `65532` | Non-root user of the API image; owns the `0600` `config.yaml` (`USER` in `sources/Dockerfile`) |
 | `vless_config_generator_api_cache_ttl` | `86400` | Rule-set category cache TTL (seconds) |
@@ -230,3 +230,7 @@ ansible-playbook -i inventories/zelgray.work playbooks/deploy.yml
   (a random string of at least 32 characters, e.g. `openssl rand -hex 32`;
   the API refuses to start with a shorter one) for signing session
   cookies — not part of this role's own defaults since it's a secret value.
+- The `vless_admin` database and the app's `vless-config-generator` PostgreSQL
+  user (password: Infisical secret `vless-config-generator-db-password`) are
+  created by the `postgresql` role of `infra`; deploy it first. The user cannot
+  create databases.

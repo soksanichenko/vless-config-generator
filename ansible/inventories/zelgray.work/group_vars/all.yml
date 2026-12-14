@@ -13,7 +13,8 @@ redis_container_name: "redis"
 # (and '/', which urlencode keeps) so any character is safe in the URL.
 vless_config_generator_api_redis_url: >-
   redis://:{{ infisical_secrets.secrets['redis-password'] | urlencode | replace('/', '%2F') }}@{{ redis_container_name }}:6379
-postgres_password: "{{ infisical_secrets.secrets['postgres-db-password'] }}"
+# Password of the app's own PostgreSQL user (created by infra's postgresql role).
+vless_config_generator_db_password: "{{ infisical_secrets.secrets['vless-config-generator-db-password'] }}"
 
 cf_zone_domain: "zelgray.work"
 cf_api_token_clear_cache: "{{ infisical_secrets.secrets['cf-api-token-clear-cache'] }}"
